@@ -69,7 +69,34 @@ type: custom:xiaomi-vac-card
 vacuum: vacuum.xiaomi_robot_vacuum_s10
 ```
 
-The card swipes between vacuum controls and available maps. It includes animated vacuum artwork, start/pause, dock, locate, fan-speed control, water-level control, map display toggles, and room selection for tap-to-clean.
+The card swipes between the animated vacuum page and available maps. It keeps start/pause, dock, locate, fan-speed control, water-level control, battery/status chrome, map zoom/pan, and room selection for tap-to-clean.
+
+### Map sources
+
+By default the card loads this integration's vector map API (`/api/xiaomi_vac/map/...`). You can point `map` at an `image.*` or `camera.*` entity from another integration instead; the picture is shown in the same carousel map page, refreshed when that entity updates, using Home Assistant's authenticated `entity_picture` URL.
+
+Example with a vacuum from this integration and a map picture from `xiaomi_local_vacuum`:
+
+```yaml
+type: custom:xiaomi-vac-card
+vacuum: vacuum.korytarz_pietro_brudus
+map: image.korytarz_pietro_xiaomi_robot_vacuum_x20_map
+show_vacuum_page: true
+show_map: true
+show_controls: true
+```
+
+Room outlines from external map attributes (`rooms`, `room_shapes`, `shape_size`, `room_labels`) are drawn when present. Tap-to-clean from an external map is **off by default**: numeric room ids alone are not treated as proof that they match `xiaomi_vac.clean_segment`. Enable it only when you know the ids are compatible, with `allow_external_room_cleaning: true` and/or an explicit `room_id_map` (external id → vacuum segment id). Zone drawing stays on the native vector map: external calibration is not metre space, so it is not sent to `xiaomi_vac.clean_zone`.
+
+Picture refreshes update the map image in place (zoom, pan, carousel position, and the vacuum Lottie animation are preserved). Camera map entities are also polled periodically, because some cameras change image bytes without a state change.
+
+A `camera.*` entity from this integration still selects the native vector provider. Unavailable or loading map entities show a status message on the map page without affecting vacuum controls.
+
+Card JavaScript tests (provider selection, in-place refresh, selection persistence, native-map regression):
+
+```bash
+npm ci && npm run test:js
+```
 
 > [!IMPORTANT]
 > After updating the integration, hard refresh the browser tab that shows your dashboard. Restarting Home Assistant does not reload JavaScript already cached by the browser.
