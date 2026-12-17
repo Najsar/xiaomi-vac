@@ -5,10 +5,12 @@
  *
  *   type: custom:xiaomi-vac-card
  *   vacuum: vacuum.kevin_jonas
- * Optional: map (camera), water/fan/activeMap (select), display toggles
+ * Optional: map (camera|image), water/fan/activeMap (select), display toggles
  *
- * Map data comes from the integration's vector endpoint
+ * Map data defaults to the integration's vector endpoint
  * (/api/xiaomi_vac/map/{entry_id}) — room polygons, walls, path, dock, etc.
+ * Set `map` to an image.* or non-xiaomi_vac camera.* entity to render that
+ * picture in the same carousel map page instead (e.g. xiaomi_local_vacuum).
  */
 
 const ACCENT = {            // state-driven accent (information, not decoration)
@@ -160,11 +162,51 @@ const TOGGLE_DEFAULTS = {
   max_zoom: 6,
 };
 
+// Dreame-family segment ids live in 1..63. Used only to decide whether an
+// external map's room keys look like device segment ids before we offer
+// tap-to-clean against xiaomi_vac.clean_segment.
+const _EXT_ROOM_ID_MAX = 63;
+
+/** Authenticated HA media URL for an image/camera entity (entity_picture). */
+const externalMapUrl = (state) => {
+  const pic = state && state.attributes && state.attributes.entity_picture;
+  if (!pic) return null;
+  const sep = pic.includes("?") ? "&" : "?";
+  // Bust browser cache when the entity state (map timestamp) changes.
+  return `${pic}${sep}t=${encodeURIComponent(state.state)}`;
+};
+
+/**
+ * External map room metadata is usable for tap-to-clean only when the picture
+ * exposes SVG room paths in a shared shape_size space and every room id is a
+ * positive integer in the device segment range. Zone cleaning stays off:
+ * external calibration is map-cell / millimetre space, while xiaomi_vac.clean_zone
+ * expects metres from this integration's vector map.
+ */
+const externalRoomsVerified = (attrs) => {
+  if (!attrs) return false;
+  const rooms = attrs.rooms;
+  const shapes = attrs.room_shapes;
+  const size = attrs.shape_size;
+  if (!rooms || typeof rooms !== "object" || !shapes || typeof shapes !== "object") return false;
+  if (!Array.isArray(size) || !(size[0] > 0 && size[1] > 0)) return false;
+  const ids = Object.keys(shapes);
+  if (!ids.length) return false;
+  // Every shape needs a numeric segment id in range; names come from rooms[id].
+  return ids.every((id) => {
+    if (!/^\d+$/.test(id)) return false;
+    const n = Number(id);
+    if (n < 1 || n > _EXT_ROOM_ID_MAX) return false;
+    return Object.prototype.hasOwnProperty.call(rooms, id) || rooms[n] != null;
+  });
+};
+
 class XiaomiVacCard extends HTMLElement {
   static getConfigElement() { return document.createElement("xiaomi-vac-card-editor"); }
   static getStubConfig(hass) {
     const vac = Object.keys(hass.states).find((e) => e.startsWith("vacuum."));
-    const map = Object.keys(hass.states).find((e) => e.startsWith("camera.") && e.endsWith("_map"));
+    const map = Object.keys(hass.states).find((e) =>
+      (e.startsWith("camera.") || e.startsWith("image.")) && e.endsWith("_map"));
     return { vacuum: vac || "vacuum.xiaomi_vac", ...(map ? { map } : {}) };
   }
 
@@ -174,6 +216,7 @@ class XiaomiVacCard extends HTMLElement {
     this._pendSel = {};           // optimistic select values, keyed by entity_id
     this._pendSelT = {};
     this._mapsData = [];          // list of map vectors from the endpoint
+    this._extMapKey = null;       // last external map fingerprint (state + picture)
     this._zoneMode = false;
     this._zoneRect = null;
     this._pages = [];
@@ -198,13 +241,32 @@ class XiaomiVacCard extends HTMLElement {
   _relevantChanged(a, b) {
     const eids = [
       this._config.vacuum,
+      this._config.map,
       this._batteryEid(),
       this._waterEid(),
       this._fanEid(),
       this._activeMapEid(),
       ...CONSUMABLES.map((c) => this._consumableEid(c.key)).filter(Boolean),
-    ];
+    ].filter(Boolean);
     return eids.some((e) => (a.states[e]) !== (b.states[e]));
+  }
+  // image.* is always an external picture map. camera.* from this integration
+  // keeps the native vector API (default); cameras from other platforms use
+  // their entity_picture in the carousel map page instead.
+  _isExternalMap() {
+    const eid = this._config && this._config.map;
+    if (!eid || typeof eid !== "string") return false;
+    if (eid.startsWith("image.")) return true;
+    if (!eid.startsWith("camera.")) return false;
+    const ent = this._hass && this._hass.entities && this._hass.entities[eid];
+    return !!(ent && ent.platform && ent.platform !== "xiaomi_vac");
+  }
+  _externalMapAttrs() {
+    const st = this._st(this._config.map);
+    return (st && st.attributes) || null;
+  }
+  _externalRoomsOk() {
+    return externalRoomsVerified(this._externalMapAttrs());
   }
   // Auto-detected via the entity registry (device_id + translation_key) rather
   // than guessing an entity_id from the vacuum's object_id — the select's slug
@@ -320,14 +382,42 @@ class XiaomiVacCard extends HTMLElement {
 
   /* ---------------- data ---------------- */
   _maybeFetch() {
+    if (this._isExternalMap()) {
+      this._refreshExternalMap();
+      return;
+    }
     const target = this._config.map || this._config.vacuum;
     if (this._fetchedFor === target) return;
     this._fetchedFor = target;
     this._refreshMap();
   }
+  // External maps refresh from hass state — no vector API, no backend change.
+  _refreshExternalMap() {
+    if (!this._hass || !this._config.vacuum) return;
+    if (!this._enabled("show_map")) return;
+    const st = this._st(this._config.map);
+    const attrs = (st && st.attributes) || {};
+    const key = st
+      ? [st.state, attrs.entity_picture || "", JSON.stringify(attrs.rooms || null),
+         JSON.stringify(attrs.room_shapes || null), JSON.stringify(attrs.shape_size || null),
+         JSON.stringify(attrs.room_labels || null)].join("|")
+      : "missing";
+    if (key === this._extMapKey) return;
+    // A new map picture may renumber rooms — drop a stale selection.
+    if (this._extMapKey != null && st && this._extMapKey.split("|")[0] !== String(st.state)) {
+      this._sel.clear();
+    }
+    this._extMapKey = key;
+    this._rebuild();
+    try { this._update(); } catch (e) { console.error("[xiaomi-vac-card]", e); }
+  }
   async _refreshMap() {
     if (!this._hass || !this._config.vacuum) return;
     if (!this._enabled("show_map")) return;
+    if (this._isExternalMap()) {
+      this._refreshExternalMap();
+      return;
+    }
     // Don't poll the API for a tab in the background or a card scrolled out of
     // view. `_onScreen` is undefined until the observer first fires — treat that
     // as visible so the very first fetch isn't skipped.
@@ -405,6 +495,13 @@ class XiaomiVacCard extends HTMLElement {
         .pg-map{background:radial-gradient(120% 90% at 50% 0%,var(--xv-card),var(--xv-floor));
           box-sizing:border-box;padding:56px 14px 92px}
         .pg-map svg{width:100%;height:100%;display:block;transform-origin:0 0}
+        .map-msg{position:absolute;inset:56px 14px 92px;display:grid;place-items:center;
+          color:var(--xv-muted);font-size:14px;font-weight:500;text-align:center;padding:18px;
+          pointer-events:none}
+        .pg-ext .ext-rm{cursor:pointer;stroke:none;transition:fill-opacity .12s}
+        .pg-ext .ext-rm[aria-pressed="true"]{stroke:var(--xv-accent)!important;stroke-width:1.5!important}
+        .pg-ext .ext-label{fill:#111;stroke:#fff;stroke-width:1.5;paint-order:stroke;font-weight:600;
+          text-anchor:middle;dominant-baseline:central;pointer-events:none}
         .map-badge{position:absolute;top:64px;right:20px;z-index:4;background:var(--xv-accent);color:#fff;
           font-size:11px;font-weight:700;letter-spacing:.03em;text-transform:uppercase;padding:5px 10px;
           border-radius:9px;box-shadow:0 4px 12px color-mix(in srgb,var(--xv-accent) 40%,transparent);
@@ -558,6 +655,9 @@ class XiaomiVacCard extends HTMLElement {
 
   /* ---------------- pages / carousel ---------------- */
   _maps() {
+    // External picture maps are not vector payloads — keep this empty so zone
+    // and multi-floor logic stays on the native provider only.
+    if (this._isExternalMap()) return [];
     // active map first, then any other floors the device reported
     return (this._mapsData || [])
       .filter((m) => m && m.rooms)
@@ -573,12 +673,17 @@ class XiaomiVacCard extends HTMLElement {
       `<div class="nm">${esc(name)}</div><div class="sub">${esc(model || "")}</div></div>`
       : "";
     const mapOffset = this._mapOffset();
-    const mapPages = this._enabled("show_map")
-      ? this._maps().map((m, i) =>
+    let mapPages = [];
+    if (this._enabled("show_map")) {
+      if (this._isExternalMap()) {
+        mapPages = [this._externalMapSlide(mapOffset)];
+      } else {
+        mapPages = this._maps().map((m, i) =>
           `<div class="slide pg-map" data-mi="${i + mapOffset}">` +
           (m.active ? `<div class="map-badge">Active</div>` : "") +
-          `${this._mapSVG(m)}</div>`)
-      : [];
+          `${this._mapSVG(m)}</div>`);
+      }
+    }
     this._pages = [...(imgPage ? [imgPage] : []), ...mapPages];
 
     const track = this._root.querySelector(".track");
@@ -621,6 +726,8 @@ class XiaomiVacCard extends HTMLElement {
     this._root.querySelectorAll(".rm").forEach((r) => {
       const toggle = () => {
         if (this._blockClick || this._zoneMode || !this._enabled("allow_room_cleaning")) return;
+        // External rooms only clean when segment ids were verified compatible.
+        if (r.classList.contains("ext-rm") && !this._externalRoomsOk()) return;
         const id = Number(r.dataset.id);
         this._sel.has(id) ? this._sel.delete(id) : this._sel.add(id);
         this._syncRooms();
@@ -633,10 +740,32 @@ class XiaomiVacCard extends HTMLElement {
     this._root.querySelectorAll(".pg-map").forEach((pg) => {
       const svg = pg.querySelector("svg");
       if (svg) {
-        this._wireZoneDraw(pg, svg);
+        // Zone draw is native-vector only (metre space). External maps skip it.
+        if (!pg.classList.contains("pg-ext")) this._wireZoneDraw(pg, svg);
         this._setupZoomDraw(pg, svg);
+        // Picture-only external maps: set viewBox from the loaded bitmap.
+        const img = svg.querySelector("image.ext-map[data-auto-vb]");
+        if (img) {
+          const apply = () => {
+            const w = img.naturalWidth || Number(img.getAttribute("width"));
+            const h = img.naturalHeight || Number(img.getAttribute("height"));
+            if (w > 0 && h > 0) {
+              svg.setAttribute("viewBox", `0 0 ${w} ${h}`);
+              img.setAttribute("width", String(w));
+              img.setAttribute("height", String(h));
+            }
+          };
+          if (img.complete && img.naturalWidth) apply();
+          else img.addEventListener("load", apply, { once: true });
+          img.addEventListener("error", () => {
+            const msg = document.createElement("div");
+            msg.className = "map-msg";
+            msg.textContent = "Map failed to load";
+            pg.appendChild(msg);
+          }, { once: true });
+        }
       }
-      pg.classList.toggle("zoning", !!this._zoneMode);
+      pg.classList.toggle("zoning", !!this._zoneMode && !pg.classList.contains("pg-ext"));
       pg.classList.toggle("zoomable", this._enabled("show_zoom"));
     });
     this._syncZoneBtn();
@@ -644,6 +773,66 @@ class XiaomiVacCard extends HTMLElement {
     // a live-data rebuild replaces every .pg-map/svg node from scratch —
     // reapply whatever zoom/pan the user had set before the rebuild wiped it
     if (this._zoomState) this._zoomState.forEach((_, mi) => this._applyZoomToPageIndex(mi, false));
+  }
+
+  /* ---------------- external image/camera map ---------------- */
+  _externalMapSlide(mi) {
+    const st = this._st(this._config.map);
+    const unavailable = !st || st.state === "unavailable" || st.state === "unknown";
+    const url = externalMapUrl(st);
+    let body;
+    if (unavailable) {
+      body = `<div class="map-msg">Map unavailable</div>`;
+    } else if (!url) {
+      body = `<div class="map-msg">Loading map…</div>`;
+    } else {
+      try {
+        body = this._externalMapSVG(st, url);
+      } catch (e) {
+        console.warn("[xiaomi-vac-card] external map render failed:", e && e.message ? e.message : e);
+        body = `<div class="map-msg">Map failed to load</div>`;
+      }
+    }
+    return `<div class="slide pg-map pg-ext" data-mi="${mi}">${body}</div>`;
+  }
+  _externalMapSVG(st, url) {
+    const attrs = st.attributes || {};
+    const size = attrs.shape_size;
+    const hasSize = Array.isArray(size) && size[0] > 0 && size[1] > 0;
+    const W = hasSize ? size[0] : 1;
+    const H = hasSize ? size[1] : 1;
+    const rooms = attrs.rooms || {};
+    const shapes = attrs.room_shapes || {};
+    const labels = attrs.room_labels || {};
+    const canSelect = this._enabled("allow_room_cleaning") && externalRoomsVerified(attrs);
+    const autoVb = hasSize ? "" : ` data-auto-vb="1"`;
+    let s = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet">`;
+    s += `<image class="ext-map" href="${esc(url)}" x="0" y="0" width="${W}" height="${H}" preserveAspectRatio="none"${autoVb}/>`;
+    const ids = Object.keys(shapes);
+    ids.forEach((id, i) => {
+      const path = shapes[id];
+      if (!path || typeof path !== "string") return;
+      const nm = rooms[id] != null ? rooms[id] : (rooms[Number(id)] != null ? rooms[Number(id)] : `Room ${id}`);
+      const t = ROOM_TINTS[i % ROOM_TINTS.length];
+      if (canSelect) {
+        s += `<path class="rm ext-rm" data-id="${esc(id)}" data-ti="${i}" role="button" tabindex="0" ` +
+          `aria-pressed="false" aria-label="Clean ${esc(nm)}" d="${esc(path)}" fill="${t[0]}" stroke="none"/>`;
+      } else if (path) {
+        // Shapes present but ids/coords not verified for xiaomi_vac cleaning —
+        // draw a non-interactive outline so the picture still reads as rooms.
+        s += `<path d="${esc(path)}" fill="${t[0]}" fill-opacity="0.2" stroke="none" pointer-events="none"/>`;
+      }
+    });
+    if (this._enabled("show_room_labels") && labels && typeof labels === "object") {
+      const fs = Math.max(8, Math.min(W, H) / 40);
+      Object.entries(labels).forEach(([id, pt]) => {
+        if (!Array.isArray(pt) || pt.length < 2) return;
+        const nm = rooms[id] != null ? rooms[id] : rooms[Number(id)];
+        if (!nm) return;
+        s += `<text class="ext-label" x="${Number(pt[0])}" y="${Number(pt[1])}" font-size="${fs}">${esc(String(nm).toUpperCase())}</text>`;
+      });
+    }
+    return s + "</svg>";
   }
   _setX(anim) {
     const track = this._root.querySelector(".track");
@@ -940,17 +1129,25 @@ class XiaomiVacCard extends HTMLElement {
   }
   _cleanSelected() {
     if (!this._sel.size || !this._enabled("allow_room_cleaning")) return;
-    // `_sel` holds display/card ids (what the pixel grid and room colouring
-    // use) — the device's own room-clean action wants its OWN id for that
-    // room, which for viomi can differ from the display id (see map.py's
-    // native_id). Translate at the boundary, right before the service call,
-    // so selection/highlighting code elsewhere never has to care.
-    const m = this._maps()[this._real - this._mapOffset()];
-    const idIndex = roomIndexById((m && m.rooms) || []);
-    const segments = [...this._sel].map((id) => {
-      const r = (m && m.rooms || [])[idIndex[id]];
-      return r && r.native_id != null ? r.native_id : id;
-    });
+    let segments;
+    if (this._isExternalMap()) {
+      // External room ids are only offered when externalRoomsVerified() passed,
+      // so they are already device segment ids — do not remap them.
+      if (!this._externalRoomsOk()) return;
+      segments = [...this._sel];
+    } else {
+      // `_sel` holds display/card ids (what the pixel grid and room colouring
+      // use) — the device's own room-clean action wants its OWN id for that
+      // room, which for viomi can differ from the display id (see map.py's
+      // native_id). Translate at the boundary, right before the service call,
+      // so selection/highlighting code elsewhere never has to care.
+      const m = this._maps()[this._real - this._mapOffset()];
+      const idIndex = roomIndexById((m && m.rooms) || []);
+      segments = [...this._sel].map((id) => {
+        const r = (m && m.rooms || [])[idIndex[id]];
+        return r && r.native_id != null ? r.native_id : id;
+      });
+    }
     this._svc("xiaomi_vac", "clean_segment", { entity_id: this._config.vacuum, segments });
     this._sel.clear(); this._syncRooms();
   }
@@ -961,7 +1158,8 @@ class XiaomiVacCard extends HTMLElement {
     const onMap = this._real >= this._mapOffset() && this._real < this._pages.length;
     const vacuum = this._st(this._config.vacuum);
     const supported = ZONE_CLEAN_MODELS.has(vacuum && vacuum.attributes.model);
-    const show = supported && this._enabled("allow_zone_cleaning") &&
+    // External map coordinates are not the metre space clean_zone expects.
+    const show = !this._isExternalMap() && supported && this._enabled("allow_zone_cleaning") &&
       this._enabled("show_map") && this._maps().length > 0 && onMap;
     btn.style.display = show ? "" : "none";
     if (!show && this._zoneMode) this._toggleZone();
@@ -1315,10 +1513,15 @@ class XiaomiVacCard extends HTMLElement {
     this._anim = L.loadAnimation({ container: wrap, renderer: "svg", loop: true, autoplay: true, animationData: data });
   }
   _syncRooms() {
-    // Selection is shown by repainting the fill raster (selected rooms in their
-    // saturated tint); the .rm paths stay transparent hit targets.
+    // Native maps: selection is shown by repainting the fill raster; .rm paths
+    // stay transparent hit targets. External maps: tint the path fill itself.
     this._root.querySelectorAll(".rm").forEach((r) => {
-      r.setAttribute("aria-pressed", this._sel.has(Number(r.dataset.id)) ? "true" : "false");
+      const on = this._sel.has(Number(r.dataset.id));
+      r.setAttribute("aria-pressed", on ? "true" : "false");
+      if (r.classList.contains("ext-rm")) {
+        const t = ROOM_TINTS[(Number(r.dataset.ti) || 0) % ROOM_TINTS.length];
+        r.setAttribute("fill", on ? t[1] : t[0]);
+      }
     });
     this._refreshFill();
     const tag = this._root.querySelector(".roomtag");
@@ -1405,7 +1608,7 @@ class XiaomiVacCardEditor extends HTMLElement {
       this._form.computeLabel = (s) =>
         ({
           vacuum: "Vacuum",
-          map: "Map camera",
+          map: "Map entity (camera or image)",
           battery: "Battery sensor entity",
           fan: "Fan speed select entity",
           water: "Water level select entity",
@@ -1431,7 +1634,7 @@ class XiaomiVacCardEditor extends HTMLElement {
     this._form.data = { ...TOGGLE_DEFAULTS, ...this._config };
     this._form.schema = [
       { name: "vacuum", required: true, selector: { entity: { domain: "vacuum" } } },
-      { name: "map", selector: { entity: { domain: "camera" } } },
+      { name: "map", selector: { entity: { filter: [{ domain: "camera" }, { domain: "image" }] } } },
       { name: "battery", selector: { entity: { domain: "sensor" } } },
       { name: "fan", selector: { entity: { domain: "select" } } },
       { name: "water", selector: { entity: { domain: "select" } } },
@@ -1458,6 +1661,6 @@ window.customCards = window.customCards || [];
 window.customCards.push({
   type: "xiaomi-vac-card",
   name: "Xiaomi Vac Card",
-  description: "Rich map based vacuum card - swipe between vacuum and map, tap-to-clean rooms.",
+  description: "Rich map based vacuum card - swipe between vacuum and map, tap-to-clean rooms. Supports native vector maps and external image/camera map entities.",
   preview: true,
 });
