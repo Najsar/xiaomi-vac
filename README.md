@@ -86,9 +86,17 @@ show_map: true
 show_controls: true
 ```
 
-Room outlines from external map attributes (`rooms`, `room_shapes`, `shape_size`, `room_labels`) are drawn when present. Tap-to-clean is enabled only when those room ids look like device segment ids (positive integers in range) that `xiaomi_vac.clean_segment` can accept. Zone drawing stays on the native vector map: external calibration is not metre space, so it is not sent to `xiaomi_vac.clean_zone`.
+Room outlines from external map attributes (`rooms`, `room_shapes`, `shape_size`, `room_labels`) are drawn when present. Tap-to-clean from an external map is **off by default**: numeric room ids alone are not treated as proof that they match `xiaomi_vac.clean_segment`. Enable it only when you know the ids are compatible, with `allow_external_room_cleaning: true` and/or an explicit `room_id_map` (external id → vacuum segment id). Zone drawing stays on the native vector map: external calibration is not metre space, so it is not sent to `xiaomi_vac.clean_zone`.
+
+Picture refreshes update the map image in place (zoom, pan, carousel position, and the vacuum Lottie animation are preserved). Camera map entities are also polled periodically, because some cameras change image bytes without a state change.
 
 A `camera.*` entity from this integration still selects the native vector provider. Unavailable or loading map entities show a status message on the map page without affecting vacuum controls.
+
+Card JavaScript tests (provider selection, in-place refresh, selection persistence, native-map regression):
+
+```bash
+npm ci && npm run test:js
+```
 
 > [!IMPORTANT]
 > After updating the integration, hard refresh the browser tab that shows your dashboard. Restarting Home Assistant does not reload JavaScript already cached by the browser.
