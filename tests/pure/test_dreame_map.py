@@ -120,6 +120,36 @@ def test_iv_model_delegates_to_parser_unpack(monkeypatch):
     assert rec.calls == [(b"raw", {"enckey": "KEY"})]
 
 
+def _model_iv_blob(plaintext: bytes, enckey: str, iv: str) -> bytes:
+    """Encrypt with a model-specific IV (inverse of parser.unpack_map)."""
+    from Crypto.Cipher import AES
+    from Crypto.Util.Padding import pad
+
+    key = hashlib.sha256(enckey.encode()).hexdigest()[:32].encode("utf8")
+    enc = AES.new(key, AES.MODE_CBC, iv=iv.encode("utf8")).encrypt(
+        pad(zlib.compress(plaintext), 16)
+    )
+    return base64.b64encode(enc)
+
+
+def test_xiaomi_c102gl_uses_model_iv_not_zero_iv():
+    """X20+ blobs decrypt only with the model IV, not the zero-IV dreame chain."""
+    model = "xiaomi.vacuum.c102gl"
+    iv = map_parsers.dreame_map_iv(model)
+    assert iv == "OFULk9To37qRdXY3"
+
+    cloud = FakeCloud()
+    f = _fetcher(cloud, model=model)
+    f._brand = "dreame"
+    f._enckey = "KEY"
+    plaintext = b"synthetic x20 map bytes " * 3
+    blob = _model_iv_blob(plaintext, "KEY", iv)
+
+    assert f._unpack(blob) == plaintext
+    with pytest.raises(Exception):
+        map_parsers.dreame_decrypt_cloud_blob(blob, "KEY")
+
+
 def test_non_iv_model_uses_zero_iv_helper():
     from vacuum_map_parser_dreame.map_data_parser import DreameMapDataParser
 

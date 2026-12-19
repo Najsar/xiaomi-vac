@@ -38,6 +38,7 @@ Maps are the main reason this integration exists.
 - **Recorder-friendly camera** - large map geometry is kept out of Home Assistant history while still being available to the card and camera attributes.
 - **Adaptive polling** - maps refresh faster while the vacuum is cleaning or returning, and slower while it is idle or docked.
 - **Encryption support** - dreame models with encrypted cloud maps are decrypted automatically.
+- **Xiaomi X20+ and the same Dreame-built layout** - `xiaomi.vacuum.c102gl`, `c102cn`, `d103cn`, and `d110ch` load the native vector map from this integration. The card can use `/api/xiaomi_vac/map/...` without a second map integration.
 - **Best-effort recovery** - if a map decode fails because temporary live-key inputs are stale or missing, the coordinator rebuilds the map fetcher on the next cycle.
 
 > [!NOTE]
@@ -73,7 +74,7 @@ The card swipes between the animated vacuum page and available maps. It keeps st
 
 ### Map sources
 
-By default the card loads this integration's vector map API (`/api/xiaomi_vac/map/...`). You can point `map` at an `image.*` or `camera.*` entity from another integration instead; the picture is shown in the same carousel map page, refreshed when that entity updates, using Home Assistant's authenticated `entity_picture` URL.
+By default the card loads this integration's vector map API (`/api/xiaomi_vac/map/...`), including Xiaomi X20+ and the other Dreame-built Xiaomi models listed above. You can still point `map` at an `image.*` or `camera.*` entity from another integration; the picture is shown in the same carousel map page, refreshed when that entity updates, using Home Assistant's authenticated `entity_picture` URL.
 
 Example with a vacuum from this integration and a map picture from `xiaomi_local_vacuum`:
 

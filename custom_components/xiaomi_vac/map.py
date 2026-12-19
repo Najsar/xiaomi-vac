@@ -26,6 +26,7 @@ from .map_parsers import (
     dreame_decrypt_cloud_blob,
     dreame_extract_enckey,
     dreame_extract_object_name,
+    dreame_map_iv,
     has_ijai_grid,
     has_json_grid,
     ijai_hex_key_first,
@@ -211,6 +212,16 @@ class MapFetcher:
         # one render paired with another render's calibration.
         self._live_base: tuple | None = None
 
+    def invalidate_dreame_object(self) -> None:
+        """Drop the cached dreame object path so the next fetch re-reads it.
+
+        Called after a successful map-req: the vacuum may publish a new
+        object-name, and the fetcher otherwise keeps the first poll forever.
+        """
+        self._object_name = None
+        self._enckey = None
+        self._enckey_polled = False
+
     def _get_dreame_object(self) -> tuple[str | None, str | None]:
         """Fetch the dreame cloud map object path and encryption key (siid=6/piid=3).
 
@@ -259,8 +270,7 @@ class MapFetcher:
                 raise ValueError("raw zlib map is not an ijai Protobuf frame")
             return unpacked
         if self._brand == "dreame" and self._enckey is not None:
-            from vacuum_map_parser_dreame.map_data_parser import DreameMapDataParser
-            if DreameMapDataParser.IVs.get(self._model) is not None:
+            if dreame_map_iv(self._model) is not None:
                 return self._parser.unpack_map(raw, enckey=self._enckey)
             return dreame_decrypt_cloud_blob(raw, self._enckey)
         if self._brand == "xiaomi":

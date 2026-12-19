@@ -1,6 +1,8 @@
 """Pure tests for IjaiVacuumDevice control calls."""
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from .helpers import FakeMiotDevice, load_device_module
@@ -316,6 +318,23 @@ def test_map_upload_actions_rejects_a_model_without_map_upload(monkeypatch):
 
     with pytest.raises(ValueError):
         device.map_upload_actions()
+
+
+def test_request_dreame_map_sends_iframe_request(monkeypatch):
+    device_mod = load_device_module(monkeypatch)
+    device = device_mod.IjaiVacuumDevice("host", "token", "xiaomi.vacuum.c102gl")
+
+    device.request_dreame_map()
+
+    calls = _last_calls()
+    assert len(calls) == 1
+    kind, siid, aiid, params = calls[0]
+    assert (kind, siid, aiid) == ("action", 6, 1)
+    payload = json.loads(params[0])
+    assert payload["req_type"] == 1
+    assert payload["frame_type"] == "I"
+    assert payload["force_type"] == 1
+    assert isinstance(payload["time"], int)
 
 
 def test_map_list_parses_map_list_output(monkeypatch):

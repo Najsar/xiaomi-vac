@@ -11,7 +11,14 @@ from dataclasses import dataclass
 from miio import MiotDevice
 
 from .spec.registry import card_baseline_gaps, get_profile
-from .spec.types import CoreCapability, MapCapability, ModelProfile, consumable_life_props
+from .map_parsers import dreame_map_request_payload
+from .spec.types import (
+    CoreCapability,
+    DreameMapCapability,
+    MapCapability,
+    ModelProfile,
+    consumable_life_props,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -462,7 +469,7 @@ class IjaiVacuumDevice:
         """Return [{'name', 'id', 'cur'}...] via get-map-list action.
 
         List-style maps only (ijai/viomi). dreame's blob map is a different shape
-        (DreameMapCapability) with no map list — its decode is not yet implemented.
+        (DreameMapCapability) with no map list.
 
         The output piid varies by profile (ijai: siid 10/piid 4; viomi v12/v13/v15:
         siid 7/piid 11; viomi v45: siid 10/piid 4) — read from the profile's own
@@ -522,6 +529,13 @@ class IjaiVacuumDevice:
         if not actions:
             raise ValueError(f"{self.model} has no map-upload capability")
         return actions
+
+    def request_dreame_map(self) -> dict:
+        """Ask a Dreame-style vacuum to publish its current map blob."""
+        cap = self.profile.map
+        if not isinstance(cap, DreameMapCapability) or cap.map_req is None:
+            raise ValueError(f"{self.model} has no dreame map-request capability")
+        return self._action(cap.map_req, [dreame_map_request_payload()])
 
     def request_map_upload(self, map_id: int) -> dict:
         """Trigger a fresh upload for a map-list map; returns raw out."""

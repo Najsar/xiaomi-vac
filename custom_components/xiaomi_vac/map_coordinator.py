@@ -45,8 +45,8 @@ from .map_diagnostics import (
     pick_map_key_owner,
     resolve_active_id,
 )
-from .map_parsers import parser_key, required_map_key_inputs
-from .spec.types import MapCapability
+from .map_parsers import dreame_map_request_payload, parser_key, required_map_key_inputs
+from .spec.types import DreameMapCapability, MapCapability
 
 # activities where the map is actually changing
 _ACTIVE = {"cleaning", "returning"}
@@ -510,6 +510,8 @@ class XiaomiMapCoordinator(DataUpdateCoordinator[MapResult]):
 
     async def async_request_map_upload(self, map_id: int | None = None) -> bool:
         """Ask the vacuum to upload a fresh cloud blob for a map-list map."""
+        if isinstance(self._device.profile.map, DreameMapCapability):
+            return await self._async_request_dreame_map()
         target = self._known_active_map_id() if map_id is None else map_id
         if target is None:
             return False
@@ -542,6 +544,41 @@ class XiaomiMapCoordinator(DataUpdateCoordinator[MapResult]):
         self._pending_upload_request = UploadRequest("local", True)
         return True
 
+    async def _async_request_dreame_map(self) -> bool:
+        """Ask a Dreame-style vacuum to publish its current map object."""
+        cap = self._device.profile.map
+        if not isinstance(cap, DreameMapCapability) or cap.map_req is None:
+            return False
+        now = time.monotonic()
+        last = self._last_upload_request_at.get(_SINGLE_MAP_ID)
+        if last is not None and now - last < _MAP_UPLOAD_THROTTLE_SECONDS:
+            _LOGGER.debug("Skipping throttled dreame map request")
+            return False
+        self._last_upload_request_at[_SINGLE_MAP_ID] = now
+        if self._cloud is not None:
+            try:
+                if await self.hass.async_add_executor_job(self._cloud_request_dreame_map):
+                    self._pending_upload_request = UploadRequest("cloud", True)
+                    self._invalidate_dreame_fetch()
+                    return True
+            except Exception as err:  # noqa: BLE001
+                _LOGGER.debug("Cloud dreame map request failed: %s", err)
+        try:
+            await self.hass.async_add_executor_job(self._device.request_dreame_map)
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.debug("Dreame map request failed: %s", err)
+            self._pending_upload_request = UploadRequest("local", False)
+            return False
+        self._pending_upload_request = UploadRequest("local", True)
+        self._invalidate_dreame_fetch()
+        return True
+
+    def _invalidate_dreame_fetch(self) -> None:
+        fetcher = self._fetcher
+        invalidate = getattr(fetcher, "invalidate_dreame_object", None)
+        if callable(invalidate):
+            invalidate()
+
     def _cloud_request_map_upload(self, map_id: int) -> bool:
         """Blocking: send the profile's upload actions through the cloud; True on the first accepted reply."""
         from .vacuum import _cloud_action_ok  # vacuum imports the package, which imports this module
@@ -554,6 +591,30 @@ class XiaomiMapCoordinator(DataUpdateCoordinator[MapResult]):
             if _cloud_action_ok(response):
                 return True
         return False
+
+    def _cloud_request_dreame_map(self) -> bool:
+        """Blocking: send map-req through the cloud. True when the vacuum accepts it."""
+        from .vacuum import _cloud_action_ok
+
+        cap = self._device.profile.map
+        if not isinstance(cap, DreameMapCapability) or cap.map_req is None:
+            return False
+        action = cap.map_req
+        payload = dreame_map_request_payload()
+        d = self.entry.data
+        # Dreame cloud actions are accepted on v2/home/rpc with a named input.
+        # Fall back to the plain miotspec action used by the map-list family.
+        if action.in_piid is not None:
+            response = self._cloud.cloud_rpc_action(
+                d[CONF_SERVER], d[CONF_DEVICE_ID], action.siid, action.aiid,
+                [{"piid": action.in_piid, "value": payload}],
+            )
+            if _cloud_action_ok(response):
+                return True
+        response = self._cloud.cloud_action(
+            d[CONF_SERVER], d[CONF_DEVICE_ID], action.siid, action.aiid, [payload]
+        )
+        return _cloud_action_ok(response)
 
     def _build(self) -> MapFetcher:
         """Blocking: restore the saved cloud session and construct a fetcher.
@@ -736,7 +797,8 @@ class XiaomiMapCoordinator(DataUpdateCoordinator[MapResult]):
 
     async def _async_update_data(self) -> MapResult:
         self._tune_interval()
-        if self._is_active():
+        dreame_map = isinstance(self._device.profile.map, DreameMapCapability)
+        if self._is_active() and not dreame_map:
             await self.async_request_map_upload()
         cycle_parser = parser_key(self._device.profile)
         owner_source, owner_matches = describe_map_key_owner(
@@ -754,6 +816,12 @@ class XiaomiMapCoordinator(DataUpdateCoordinator[MapResult]):
             if self._fetcher is None:
                 self._fetcher = await self.hass.async_add_executor_job(self._build)
                 self._persist_pending_entry_updates()
+            # Dreame object-name is read from the cloud, so request the map
+            # only after _build has restored the cloud session.
+            if dreame_map:
+                await self.async_request_map_upload()
+                self.last_cycle.upload_request = self._pending_upload_request
+                self._pending_upload_request = None
             (
                 self.last_cycle.map_key_owner_source,
                 self.last_cycle.map_key_owner_matches_user_id,

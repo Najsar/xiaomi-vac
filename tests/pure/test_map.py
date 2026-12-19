@@ -437,6 +437,28 @@ def test_dreame_phase1_hub_profiles_route_to_dreame_parser(model):
     assert profile.map is not None
     assert map_parsers.parser_key(profile) == "dreame"
 
+
+@pytest.mark.parametrize(
+    "model",
+    [
+        "xiaomi.vacuum.c102cn",
+        "xiaomi.vacuum.c102gl",
+        "xiaomi.vacuum.d103cn",
+        "xiaomi.vacuum.d110ch",
+    ],
+)
+def test_xiaomi_dreame_rebrand_routes_to_dreame_parser(model):
+    from spec.registry import get_profile
+    from spec.types import DreameMapCapability
+
+    profile = get_profile(model)
+    assert profile is not None
+    assert isinstance(profile.map, DreameMapCapability)
+    assert profile.map.object_name.siid == 6 and profile.map.object_name.piid == 3
+    assert profile.map.map_req.siid == 6 and profile.map.map_req.aiid == 1
+    assert map_parsers.parser_key(profile) == "dreame"
+    assert map_parsers.dreame_map_iv(model) == "OFULk9To37qRdXY3"
+
 @pytest.mark.parametrize(
     "model",
     [
@@ -470,6 +492,7 @@ def test_has_ijai_grid_only_ijai():
         ("ijai", "ijai.v17", "ijai.vacuum.v17", "IjaiMapDataParser"),
         ("xiaomi", "xiaomi.ov21gl", "xiaomi.vacuum.ov21gl", "XiaomiMapDataParser"),
         ("dreame", "dreame.p2008", "dreame.vacuum.p2008", "DreameMapDataParser"),
+        ("xiaomi", "xiaomi.c102cn", "xiaomi.vacuum.c102gl", "DreameMapDataParser"),
         ("viomi", "viomi.v18", "viomi.vacuum.v18", "ViomiMapDataParser"),
         ("roidmi", "roidmi.r1b", "roidmi.vacuum.r1b", "RoidmiMapDataParser"),
     ],
