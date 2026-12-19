@@ -15,6 +15,7 @@ from ..types import (
     CoreCapability,
     DndCapability,
     DreameConsumablesCapability,
+    DreameMapCapability,
     MapCapability,
     ModelProfile,
     PointZoneCapability,
@@ -692,12 +693,29 @@ XIAOMI_C101EU = ModelProfile(
     ),
 )
 
+# Dreame-built Xiaomi rebrands (c102cn/gl, d103cn, d110ch). Spec-verified
+# siid 6 map service: object-name, map-req, update-map. Same layout as
+# dreame.vacuum.p2008. Cloud blobs use the model IV registered in map_parsers.
+XIAOMI_C102_MAP = DreameMapCapability(
+    service=6,
+    map_data=Prop(6, 1),  # map-data
+    frame_info=Prop(6, 2),  # frame-info
+    object_name=Prop(6, 3),  # object-name — "<fds path>,<enckey>"
+    map_extend_data=Prop(6, 4),  # map-extend-data
+    robot_time=Prop(6, 5),  # robot-time
+    result_code=Prop(6, 6),  # result-code
+    map_req=Action(6, 1, in_piid=2, out_piids=(1, 3, 5)),  # map-req
+    update_map=Action(6, 2, in_piid=4, out_piids=(6,)),  # update-map
+)
+
+
 # xiaomi.vacuum.c102cn, xiaomi.vacuum.c102gl
 XIAOMI_C102CN = ModelProfile(
     profile_id='xiaomi.c102cn',
     brand='xiaomi',
     notes=("urn:miot-spec-v2:device:vacuum:0000A006:xiaomi-c102cn:1",),
     core=XIAOMI_CORE_C102CN,
+    map=XIAOMI_C102_MAP,
     room_clean=RoomCleanCapability(
         room_ids=Prop(2, 4),
         start=Action(2, 3, in_piid=4),

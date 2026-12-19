@@ -107,6 +107,26 @@ _XIAOMI_JSON_MAP_PROFILES = frozenset({
     "xiaomi.ov81gl",
 })
 
+# Dreame-built Xiaomi rebrands. Their cloud map is the siid-6 blob that
+# vacuum-map-parser-dreame decodes, not an ijai RobotMap and not the Xiaomi
+# JSON grid. profile_id is shared by aliases (c102gl -> xiaomi.c102cn).
+# Spec-verified map service on c102cn, c102gl, d103cn and d110ch.
+_XIAOMI_DREAME_MAP_PROFILES = frozenset({
+    "xiaomi.c102cn",
+    "xiaomi.d103cn",
+    "xiaomi.d110ch",
+})
+
+# vacuum-map-parser-dreame 0.1.3 keys IVs by dreame.vacuum.* only. These
+# Xiaomi model strings use the IV published for the same hardware
+# (Tasshack dreame-vacuum keystore: c102cn/c102gl/d103cn/d110ch).
+_DREAME_EXTRA_IVS = {
+    "xiaomi.vacuum.c102cn": "OFULk9To37qRdXY3",
+    "xiaomi.vacuum.c102gl": "OFULk9To37qRdXY3",
+    "xiaomi.vacuum.d103cn": "OFULk9To37qRdXY3",
+    "xiaomi.vacuum.d110ch": "OFULk9To37qRdXY3",
+}
+
 
 def map_url_endpoint(key: str) -> str:
     """Cloud endpoint path segment for fetching a map blob.
@@ -126,6 +146,8 @@ def parser_key(profile) -> str:
     module standalone without pulling in `spec.types.ModelProfile`.
     """
     if profile.brand == "xiaomi":
+        if profile.profile_id in _XIAOMI_DREAME_MAP_PROFILES:
+            return "dreame"
         return "xiaomi" if profile.profile_id in _XIAOMI_JSON_MAP_PROFILES else "ijai"
     return profile.brand
 
@@ -279,6 +301,38 @@ def ijai_unpack_any_key(raw: bytes, **kw) -> tuple[bytes | str, str]:
     raise errors[0]
 
 
+def _patch_dreame_map_ivs() -> None:
+    """Register Xiaomi rebrand IVs the installed dreame parser does not list."""
+    from vacuum_map_parser_dreame.map_data_parser import DreameMapDataParser
+
+    for model, iv in _DREAME_EXTRA_IVS.items():
+        DreameMapDataParser.IVs.setdefault(model, iv)
+
+
+def dreame_map_iv(model: str) -> str | None:
+    """Model-specific AES IV, or None when this model uses the zero-IV chain."""
+    _patch_dreame_map_ivs()
+    from vacuum_map_parser_dreame.map_data_parser import DreameMapDataParser
+
+    return DreameMapDataParser.IVs.get(model)
+
+
+def dreame_map_request_payload(now_ms: int | None = None) -> str:
+    """JSON body for dreame map-req (siid 6 / aiid 1 / in piid 2).
+
+    Matches the I-frame request Tasshack's dreame-vacuum sends before reading
+    object-name. `time` is the host timestamp in milliseconds.
+    """
+    import json
+    import time
+
+    stamp = int(time.time() * 1000) if now_ms is None else int(now_ms)
+    return json.dumps(
+        {"req_type": 1, "frame_type": "I", "force_type": 1, "time": stamp},
+        separators=(",", ":"),
+    )
+
+
 def make_parser(brand: str, model: str, palette, sizes, drawables, image_config, texts):
     """Construct the parser for ``brand`` (lazy import). Raises ValueError for an
     unknown brand, ImportError if the brand's dep isn't installed."""
@@ -292,6 +346,7 @@ def make_parser(brand: str, model: str, palette, sizes, drawables, image_config,
     if brand == "dreame":
         from vacuum_map_parser_dreame.map_data_parser import DreameMapDataParser
         # dreame needs the model to select its per-model decryption IV.
+        _patch_dreame_map_ivs()
         return DreameMapDataParser(palette, sizes, drawables, image_config, texts, model)
     if brand == "viomi":
         from vacuum_map_parser_viomi.map_data_parser import ViomiMapDataParser
